@@ -1,43 +1,19 @@
 services:
   newapi-checkin:
-    # 这是发给使用者的样板：这一个文件 + 自己的 config.yaml / .env / data 即可运行（见 README「只用 compose 文件部署」）。
-    # 镜像从 registry 拉取：首次 `docker compose up -d` 会自动拉，升级要先 `docker compose pull`。
-    # 两个变量可写在 .env 里：
-    #   IMAGE_TAG   固定版本 / 回滚，例如 v1.0.0（不写即 latest）
-    #   IMAGE_REPO  换 registry 或镜像站，例如 registry.cn-hangzhou.aliyuncs.com/<namespace>/newapi-checkin
     image: "${IMAGE_REPO:-ghcr.io/oner8/newapi-checkin}:${IMAGE_TAG:-latest}"
-    container_name: newapi-checkin
-    # 凭据与令牌从 .env 注入（对应 config.yaml 里的 ${...} 引用）。程序自己不读 .env，这一项不能省。
-    env_file: .env
+    restart: unless-stopped
     environment:
       TZ: Asia/Shanghai
     volumes:
-      # 配置文件只读挂载（宿主上需为 644，容器内以非 root 读取）。
-      # 数据库目录持久化到宿主机 ./data —— 注意该目录属主必须是容器内用户 uid 10001，
-      # 否则容器无法创建 newapi-checkin.db：先执行 sudo install -d -o 10001 -g 10001 ./data
       - ./config.yaml:/app/config.yaml:ro
       - ./data:/data
     ports:
-      # 只绑本机：GET /api/sites、/api/runs 不校验身份，暴露到局域网会泄露站点清单与最近签到结果。
-      # 需要远程查看就放在带认证的反向代理后面（或给这两个接口也加上 admin_token）。
+      # 管理页面只允许从宿主机访问。
       - "127.0.0.1:8080:8080"
-    # 让容器内能解析 host.docker.internal 指向宿主机（Linux 上用 docker 网关实现），
-    # 便于把 sites[].proxy 写成 http://host.docker.internal:7890 这类形式。
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    restart: unless-stopped
-    # 日志轮转：json-file 是默认驱动且不限大小，长期运行会把宿主机磁盘写满。
     logging:
       driver: json-file
       options:
         max-size: "10m"
         max-file: "3"
-    healthcheck:
-      # 与镜像内置的 healthcheck 相同（可省，保留也无害）。
-      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/healthz"]
-      interval: 30s
-      timeout: 5s
-      start_period: 10s
-      retries: 3
-    # 可选：默认即为 bridge 网络，如需显式声明可取消注释。
-    # network_mode: bridge

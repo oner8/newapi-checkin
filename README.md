@@ -1,6 +1,6 @@
 # newapi-checkin
 
-用 Go 编写的常驻服务：每天定时对多个 [new-api](https://github.com/Calcium-Ion/new-api)（one-api 的流行分支，OpenAI 兼容 API 中转面板）站点执行「每日签到」，结果写入 SQLite，并通过 **Bark（iOS 推送）** 通知。凭据（Cookie / 访问令牌）从环境变量注入，不落明文。
+用 Go 编写的常驻服务：每天定时对多个 [new-api](https://github.com/Calcium-Ion/new-api)（one-api 的流行分支，OpenAI 兼容 API 中转面板）站点执行「每日签到」，结果写入 SQLite，并通过 **Bark（iOS 推送）** 通知。凭据可以填写在本地 `config.yaml`，也可以通过环境变量注入，均不落入数据库。
 
 > **免责声明 / Disclaimer**
 >
@@ -8,6 +8,38 @@
 > **请勿用于批量刷号、代签、转售或其他滥用行为**。项目中的部分能力（例如自动处理前置防护的 JS 挑战、
 > 为指定站点配置代理）请只在你有权访问的站点上使用。因使用本项目产生的一切后果（包括账号被封禁）
 > 由使用者自行承担。
+
+## 快速开始
+
+把 [`docker-compose.yml`](docker-compose.yml) 和 [`config.example.yaml`](config.example.yaml) 放到同一目录。新部署只需编辑 `config.yaml`。下面的命令适用于 Linux。
+
+```bash
+sudo install -o "$(id -u)" -g 10001 -m 0640 config.example.yaml config.yaml
+sudo install -d -o 10001 -g 10001 ./data
+```
+
+打开 `config.yaml`，填写站点名称、面板地址和[个人访问令牌](#access_token-模式)。默认每天北京时间 08:00 触发定时签到。同一个站有多个账号时，在 `sites` 下复制一条，并为每个账号使用不同的名称和令牌。
+
+```bash
+docker compose up -d
+docker compose ps
+```
+
+用 1Panel 部署时，在编排目录准备好 `config.yaml` 和 `data/`，再将仓库中的 Compose 内容粘贴到面板并启动。应用状态可通过宿主机的 `http://127.0.0.1:8080/healthz` 查看。
+
+### 可选设置
+
+按需把下面的字段加到 `config.yaml` 顶层。Bark Key 用于推送，面板令牌用于通过 HTTP 手动触发签到。
+
+```yaml
+app:
+  schedule: "09:10"
+notify:
+  bark:
+    key: "你的 Bark Key"
+server:
+  admin_token: "自定义令牌"
+```
 
 ## 特性
 
@@ -53,7 +85,7 @@
     checkin_status: off               # 默认 auto；该站没有状态查询接口，写 off 省掉一次注定 404 的请求
     credential:
       type: cookie
-      cookie: ${SITE_FORK_COOKIE}     # 整段 Cookie（见「被 WAF / JS 挑战拦截」一节）
+      cookie: "session=xxxxxxxx"      # 整段 Cookie（见「如何从浏览器取 Cookie」）
       new_api_user: "12345"
     headers:
       User-Agent: "Mozilla/5.0 …"     # 与取 Cookie 的浏览器一致（若站点前面有 WAF）
@@ -67,35 +99,6 @@
 - 这类 fork 的签到响应常常**没有 `quota_awarded` / `checkin_date`**：本工具会在签到前后各读一次 `/api/user/self` 余额，用**余额差**补出本次获得额度，并沿用配置时区的当天日期入库。
 - 网络错误、5xx、凭据失效仍然照常上报（不会因为上面的"尽力而为"而掩盖真实故障）。
 
-## 快速开始
-
-```bash
-# 1. 复制并编辑配置
-cp config.example.yaml config.yaml
-#    在 sites 下填入你的站点 base_url 与凭据引用
-
-# 2. 复制并填写环境变量（凭据）
-cp .env.example .env
-#    填入 PANEL_TOKEN / BARK_KEY / SITE_XXX_COOKIE
-
-# 3. 创建数据目录：容器内以非 root 用户（uid 10001）运行，而 bind mount 的 ./data
-#    由 dockerd 创建时属主是 root，容器会无法创建 /data/newapi-checkin.db，并在 restart 策略下反复重启。
-sudo install -d -o 10001 -g 10001 ./data
-
-# 4. 启动（常驻调度）
-docker compose up -d
-
-# 5. 查看日志
-docker compose logs -f
-```
-
-访问 `http://127.0.0.1:8080/healthz` 应返回 200；`docker compose ps` 的 STATUS 应最终变为 `healthy`。
-
-> **容器反复重启，日志报 `打开数据库 /data/newapi-checkin.db 失败: ... permission denied`**：`./data` 属主不对，执行 `sudo chown -R 10001:10001 ./data && docker compose restart`。
-> **日志报读取 `/app/config.yaml` 失败**：配置文件是只读挂载进容器的，权限需为 `644`（`sudo chmod 644 config.yaml`）；同理，用 `SITE_XXX_COOKIE_FILE` 挂 secret 文件时该文件也要对 uid 10001 可读。
-
-> **不走 Docker 的本地运行**：示例配置里的 `database.path` 是容器内路径 `/data/newapi-checkin.db`，本地直接 `go run . --run-once` / `make run-once` 会因无法创建 `/data` 而失败；请改成 `./data/newapi-checkin.db`（或任何可写目录）。
-
 ## 如何从浏览器取 Cookie
 
 Cookie 适用于**较老版本的 new-api 与大部分 fork**（要求站点仍使用 `session` Cookie 会话）。
@@ -108,23 +111,15 @@ Cookie 适用于**较老版本的 new-api 与大部分 fork**（要求站点仍�
 4. 找到名为 `session` 的 Cookie，**复制它的值**（一整串字符）。
 5. 更稳妥的做法：切到 **Network（网络）** 面板，刷新页面，点开任意一个请求，在 **Request Headers（请求头）** 里找到整段 `Cookie:`，把它整段复制下来。
 
-把复制到的内容填进环境变量，例如：
-
-```bash
-SITE_EXAMPLE_COOKIE=session=xxxxxxxx
-# 也可以只填裸值，脚本会自动补上 session= 前缀：
-SITE_EXAMPLE_COOKIE=xxxxxxxx
-```
-
-然后在 `config.yaml` 的站点里引用：
+把复制到的内容填进 `config.yaml` 对应站点的凭据字段。只填写 session 值也可以，程序会补上 `session=` 前缀。
 
 ```yaml
 credential:
   type: cookie
-  cookie: ${SITE_EXAMPLE_COOKIE}
+  cookie: "session=xxxxxxxx"
 ```
 
-> **Cookie 会过期。** 失效后签到会返回 `auth_failed`，届时会收到 Bark 的「凭据失效」提醒，需要重新按上述步骤复制并更新 `SITE_EXAMPLE_COOKIE`。
+> **Cookie 会过期。** 签到返回 `auth_failed` 时，可以按上述步骤重新获取并更新凭据。
 
 ## access_token 模式
 
@@ -137,12 +132,12 @@ credential:
 获取步骤（面板：个人设置 → 账户管理 → 安全设置 → 生成令牌）：
 
 1. 登录面板 → **个人设置 → 账户管理 → 安全设置** → 点「生成令牌」，复制生成的 `sk-...` 值。
-2. 填入环境变量并在配置中引用：
+2. 填到对应站点的 `credential.token`：
 
 ```yaml
 credential:
   type: access_token
-  token: ${SITE_EXAMPLE_TOKEN}
+  token: "你的个人访问令牌"
 ```
 
 3. 若目标站是**老版本 / fork**，请求可能提示缺少用户标识头，此时在凭据里补上 `new_api_user`：
@@ -150,7 +145,7 @@ credential:
 ```yaml
 credential:
   type: access_token
-  token: ${SITE_EXAMPLE_TOKEN}
+  token: "你的个人访问令牌"
   new_api_user: "123"   # 你的用户 ID（F12 → Local Storage → user.id）
 ```
 
@@ -167,20 +162,14 @@ sites:
     enabled: true
     credential:
       type: access_token
-      token: ${SITE_EXAMPLE_A_TOKEN}
+      token: "账号 A 的个人访问令牌"
 
   - name: 示例站-B
     base_url: https://api.example.com     # 同一个站点，重复写
     enabled: true
     credential:
       type: access_token
-      token: ${SITE_EXAMPLE_B_TOKEN}
-```
-
-```bash
-# .env：每个账号一份凭据（每个账号在面板里各自生成 PAT，或各自取 Cookie）
-SITE_EXAMPLE_A_TOKEN=sk-...
-SITE_EXAMPLE_B_TOKEN=sk-...
+      token: "账号 B 的个人访问令牌"
 ```
 
 为什么各账号互不干扰：
@@ -195,15 +184,14 @@ SITE_EXAMPLE_B_TOKEN=sk-...
 - **`name` 是数据库与日志里的身份**：以后改名等于换了一个「新站点」，旧名字当天的记录不会迁移（历史仍按 `site_name` 留在库里）。一开始就用能长期区分的名字，例如 `示例站-A` / `示例站-B`。
 - 每个账号要**各自的凭据**，且凭据类型可以每个账号单独选（例如 A 用 PAT、B 用 Cookie，取决于站点支持哪个）。
 - 同站多账号共用你的出口 IP，站点可能有限流：`app.concurrency` 是全局的（默认 3），多账号时不要为求快调大；错开时间交给 `app.jitter_seconds`（默认 600 秒）。
-- 只针对某个账号诊断 / 执行：`--probe --site 示例站-B`、`--run-once --site 示例站-B`（按 `name` 精确匹配）。
-- 改了 `.env` 需要 `docker compose up -d` 重建容器；只改 `config.yaml`（挂载文件）则 `restart` 即可生效。
+- `--probe` 诊断所有已启用账号。`--run-once --site 示例站-B` 只执行指定账号，按 `name` 精确匹配。
 
 
 ## 站点需要代理
 
 有的站点直连不通（被墙、或只在特定网络可达），两种做法：
 
-**1）全局：环境变量**（最省事）——写进 `.env`，容器通过 compose 的 `env_file` 读到：
+**1）全局环境变量**。将以下变量写入 `.env`，再按[环境变量规则](#环境变量规则)传给容器。
 
 ```bash
 HTTPS_PROXY=http://host.docker.internal:7890
@@ -231,7 +219,7 @@ SITE_BLOCKED_PROXY=socks5://user:pass@127.0.0.1:1080
 
 - 留空 = 沿用环境变量；两者都配时**站点自己的 `proxy` 优先**。
 - `socks5://` 时域名由代理解析（适合本机 Clash/mihomo 的 socks 端口）。
-- `--probe --site X` 会回显该站生效的代理（凭据打码），运行日志里也有 `proxy=` 字段。
+- `--probe` 会回显各站生效的代理（凭据打码），运行日志里也有 `proxy=` 字段。
 - 代理写错（缺协议 / 协议不支持）会在**配置校验**阶段直接报错，不会静默直连。
 
 ### 容器里怎么填宿主机的代理
@@ -270,9 +258,6 @@ go run . --probe
 # 或
 make probe
 
-# 只诊断某个站点
-go run . --probe --site 某某中转
-
 # 容器内
 docker compose run --rm newapi-checkin --probe
 ```
@@ -304,10 +289,22 @@ docker compose run --rm newapi-checkin --probe
 
 ## 环境变量规则
 
+Compose 可以从 shell 或可选的 `.env` 读取 `IMAGE_TAG`、`IMAGE_REPO`，用于替换 `docker-compose.yml` 中的镜像名。程序读取的 `config.yaml` 是挂载文件，其中的 `${VAR}` 由程序从容器环境中读取。
+
+如果 `config.yaml` 引用了 `${SITE_EXAMPLE_TOKEN}` 等变量，可复制 [`.env.example`](.env.example) 为 `.env`，填好实际值，然后在 `services.newapi-checkin` 现有的 `environment` 中加入对应变量。例如：
+
+```yaml
+environment:
+  TZ: Asia/Shanghai
+  SITE_EXAMPLE_TOKEN: ${SITE_EXAMPLE_TOKEN}
+```
+
+已经用 `.env` 管理多项应用配置时，可以在该服务下添加 `env_file: .env`，一次传入整个文件。直接运行二进制时，由 shell 或服务管理器注入变量。
+
 - `${VAR}`：变量未定义时**启动即失败**，并报出是哪个字段。
 - `${VAR:-}`：允许为空。
 - `${VAR:-默认值}`：支持默认值。
-- 若同时设置了 `VAR_FILE`（例如 `SITE_EXAMPLE_COOKIE_FILE=/run/secrets/cookie`），则从该文件读取内容（去除首尾空白），方便配合 Docker secret。
+- `VAR` 未定义时，程序会尝试读取 `VAR_FILE`（例如 `SITE_EXAMPLE_COOKIE_FILE=/run/secrets/cookie`）指向的文件，并去除首尾空白。空的 `VAR=` 也算已定义。
 - 站点凭据 env 命名建议 `SITE_<站点名大写蛇形>_COOKIE`。
 - Cookie 值**原样透传，不做 URL 解码**（`session` 值里常见的 `%3D%3D` 必须保持原样）；也接受只填写裸值（脚本会自动补 `session=` 前缀）。
 - 例外提醒：值里出现 `${` 且后面看起来像变量名时，会被当作变量引用（漏写 `}` 会在启动时直接报错并指出字段）。这是刻意的 fail-fast，避免漏写花括号后被静默当成凭据、到运行时才表现为"凭据失效"。
@@ -528,7 +525,7 @@ docker compose run --rm newapi-checkin --run-once
 
 适合 cron / GitHub Actions。
 
-> **本地运行注意**：示例配置里的 `database.path` 是容器内路径 `/data/newapi-checkin.db`，直接 `go run . --run-once` / `make run-once` 会因无法创建 `/data` 而失败。请先把 `config.yaml` 里的 `database.path` 改成 `./data/newapi-checkin.db`（或任何可写目录）；`make run-once` 会先执行 `mkdir -p data`。
+> **本地运行注意**：默认数据库路径为 `/data/newapi-checkin.db`。当前用户无法写入 `/data` 时，设置 `database.path: ./data/newapi-checkin.db` 或其他可写路径。`make run-once` 会先创建 `./data`。
 
 **数据在哪？**
 SQLite 文件位于 `data/newapi-checkin.db`（容器内为 `/data/newapi-checkin.db`，通过卷挂载到宿主机 `./data`）。主要表：
@@ -565,143 +562,48 @@ Dockerfile 为多阶段构建：
 | `RUNTIME_IMAGE` | `alpine:3.20` | 运行用基础镜像，同上 |
 | `VERSION` | `dev` | 写入二进制的版本号（`--version` 可见）|
 
-`docker-compose.yml` 要点：服务名与容器名 `newapi-checkin`、镜像 `${IMAGE_REPO:-ghcr.io/oner8/newapi-checkin}:${IMAGE_TAG:-latest}`（默认从 GHCR 拉，`.env` 里可用 `IMAGE_TAG` 固定版本或回滚、用 `IMAGE_REPO` 换 registry）、`env_file: .env`、`TZ=Asia/Shanghai`、挂载 `./config.yaml:/app/config.yaml:ro` 与 `./data:/data`、`ports: 127.0.0.1:8080:8080`（**只绑本机**，不暴露到局域网）、`restart: unless-stopped`、`logging` 日志轮转、healthcheck（与镜像内置的一致，可省）。它**不含 `build`**：使用者只拿这一个文件就能 `docker compose up -d`，本地开发走 `make docker-build`。
+Compose 模板从 GHCR 拉取镜像，将 `config.yaml` 只读挂载到 `/app/config.yaml`，并将 SQLite 数据保存到 `./data`。管理端口默认绑定 `127.0.0.1:8080`。
+
+### 用 Compose 部署（无需复制源码）
+
+部署目录中放置 [`docker-compose.yml`](docker-compose.yml) 和编辑好的 `config.yaml`，按[快速开始](#快速开始)设置文件权限并创建 `data/`。从其他目录启动时可以用 `docker compose -f /opt/newapi-checkin/docker-compose.yml up -d` 指定模板。
+
+首次部署可下载这两个模板，然后按快速开始填写配置。
 
 ```bash
-sudo install -d -o 10001 -g 10001 ./data   # 必须先建好（属主=容器内 uid 10001，见「快速开始」）
+curl -fsSLO https://raw.githubusercontent.com/oner8/newapi-checkin/master/docker-compose.yml
+curl -fsSLO https://raw.githubusercontent.com/oner8/newapi-checkin/master/config.example.yaml
+```
 
-# 本地开发：用源码构建镜像后再启动
-docker build -t ghcr.io/oner8/newapi-checkin:latest .
+从旧部署迁移到单文件时，保留原有的站点 `name`、调度和通知设置，将站点 PAT、Cookie 等凭据填入各站的 `credential`，并把 `BARK_KEY`、`PANEL_TOKEN` 的实际值分别填到 `notify.bark.key`、`server.admin_token`。仍引用环境变量的字段需要对应的环境变量。需要保留历史记录时，先停止旧容器再迁移整个 `data/` 目录。
+
+在目标服务器先检查凭据，再试跑一次。各账号返回成功或今日已签到后，即可启动定时服务。
+
+```bash
+docker compose run --rm newapi-checkin --probe
+docker compose run --rm newapi-checkin --run-once
 docker compose up -d
-
-# 首次部署 / 升级：只拉镜像，不编译（镜像在 GHCR 上是公开的，无需 docker login）
-docker compose pull
-docker compose up -d
-
-docker compose logs -f
+docker compose ps
 ```
 
-> **Docker 部署下 `PANEL_TOKEN` 必须设置**：`POST /api/run` 在未配置令牌时「只允许 127.0.0.1」的判断依据是**请求来源 IP**，而容器看到的来源是网桥网关（例如 `172.18.0.1`），不是 `127.0.0.1`。所以即使端口只绑在本机，从宿主机 curl 触发也会被 403 拒绝。在 `.env` 里填上 `PANEL_TOKEN`，再用 `X-Admin-Token` 头调用即可（实测：正确令牌 → 202，错误/缺失 → 401）。
->
-> **容器健康但站点全部 `auth_failed`**：说明凭据不被站点接受，先看下一节确定该用 Cookie 还是 PAT。
+**更新配置与镜像**
 
-### 只用 compose 文件部署（不 clone 源码）
+- 修改 `config.yaml` 或可选的 `.env` 后执行 `docker compose up -d --force-recreate newapi-checkin`，让容器读取新配置。
+- 升级镜像执行 `docker compose pull && docker compose up -d`。可在环境变量或可选的 `.env` 中设置 `IMAGE_TAG` 固定版本，或用 `IMAGE_REPO` 指定镜像仓库。
+- 开发时可用 `make docker-build` 构建本地镜像。
+- 查看镜像名用 `docker compose config --images`。完整的 `docker compose config` 输出可能包含通过 `.env` 注入的凭据。
 
-使用这个项目只需要一个 `docker-compose.yml`，配上自己的 `config.yaml` / `.env` / `data/`：
+**常见问题**
 
-```text
-/opt/newapi-checkin/
-├── docker-compose.yml     644                 编排（复制下面那段，或用 curl 下载）
-├── .env                   600                 凭据：PANEL_TOKEN / BARK_KEY / SITE_*
-├── config.yaml            644                 应用配置：站点与调度
-└── data/                  10001:10001         持久化：newapi-checkin.db
-```
-
-compose 里的 `./` 全部相对 **compose 文件所在目录**，所以这四样放同一层即可；放 `/opt`、`/srv` 或家目录都行，从哪个目录执行都一样（`docker compose -f /opt/newapi-checkin/docker-compose.yml up -d`）。
-
-下面这段与仓库里的 [`docker-compose.yml`](docker-compose.yml) **完全一致，以仓库文件为准**。仓库更新后要同步，用 `curl -fsSLO https://raw.githubusercontent.com/oner8/newapi-checkin/master/docker-compose.yml` 覆盖即可——个性化内容都不在这个文件里，覆盖不会丢东西。
-
-```yaml
-services:
-  newapi-checkin:
-    # 这是发给使用者的样板：这一个文件 + 自己的 config.yaml / .env / data 即可运行（见 README「只用 compose 文件部署」）。
-    # 镜像从 registry 拉取：首次 `docker compose up -d` 会自动拉，升级要先 `docker compose pull`。
-    # 两个变量可写在 .env 里：
-    #   IMAGE_TAG   固定版本 / 回滚，例如 v1.0.0（不写即 latest）
-    #   IMAGE_REPO  换 registry 或镜像站，例如 registry.cn-hangzhou.aliyuncs.com/<namespace>/newapi-checkin
-    image: "${IMAGE_REPO:-ghcr.io/oner8/newapi-checkin}:${IMAGE_TAG:-latest}"
-    container_name: newapi-checkin
-    # 凭据与令牌从 .env 注入（对应 config.yaml 里的 ${...} 引用）。程序自己不读 .env，这一项不能省。
-    env_file: .env
-    environment:
-      TZ: Asia/Shanghai
-    volumes:
-      # 配置文件只读挂载（宿主上需为 644，容器内以非 root 读取）。
-      # 数据库目录持久化到宿主机 ./data —— 注意该目录属主必须是容器内用户 uid 10001，
-      # 否则容器无法创建 newapi-checkin.db：先执行 sudo install -d -o 10001 -g 10001 ./data
-      - ./config.yaml:/app/config.yaml:ro
-      - ./data:/data
-    ports:
-      # 只绑本机：GET /api/sites、/api/runs 不校验身份，暴露到局域网会泄露站点清单与最近签到结果。
-      # 需要远程查看就放在带认证的反向代理后面（或给这两个接口也加上 admin_token）。
-      - "127.0.0.1:8080:8080"
-    # 让容器内能解析 host.docker.internal 指向宿主机（Linux 上用 docker 网关实现），
-    # 便于把 sites[].proxy 写成 http://host.docker.internal:7890 这类形式。
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    restart: unless-stopped
-    # 日志轮转：json-file 是默认驱动且不限大小，长期运行会把宿主机磁盘写满。
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-    healthcheck:
-      # 与镜像内置的 healthcheck 相同（可省，保留也无害）。
-      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/healthz"]
-      interval: 30s
-      timeout: 5s
-      start_period: 10s
-      retries: 3
-    # 可选：默认即为 bridge 网络，如需显式声明可取消注释。
-    # network_mode: bridge
-```
-
-**从零到跑起来**：
-
-```bash
-mkdir -p /opt/newapi-checkin && cd /opt/newapi-checkin
-B=https://raw.githubusercontent.com/oner8/newapi-checkin/master
-curl -fsSLO "$B/docker-compose.yml"
-curl -fsSLO "$B/config.example.yaml" && mv config.example.yaml config.yaml
-curl -fsSLO "$B/.env.example"        && mv .env.example .env
-
-vi config.yaml && vi .env        # 填站点与凭据；database.path 保持 /data/newapi-checkin.db 不要改
-chmod 644 config.yaml docker-compose.yml && chmod 600 .env
-sudo install -d -o 10001 -g 10001 ./data
-
-docker compose up -d             # 首次会自动拉镜像（包是公开的，无需 docker login）
-docker compose ps                # 等 STATUS 变成 Up (healthy)
-curl -sS http://127.0.0.1:8080/healthz
-```
-
-**这三行分别是什么**：
-
-| 配置 | 性质 | 作用 |
-| --- | --- | --- |
-| `env_file: .env` | 注入**环境变量**，不是挂载 | 程序用 `os.LookupEnv` 展开 `${SITE_XX_COOKIE}` 等，自己**不读** `.env`；`.env` 也不会出现在容器的文件系统里 |
-| `./config.yaml:/app/config.yaml:ro` | **只读挂载** | 镜像里不含配置（构建时被 `.dockerignore` 排除），必须由宿主机提供；`ro` 保证容器改不了它 |
-| `./data:/data` | **读写挂载** | SQLite 落在 `/data/newapi-checkin.db`，重启/升级不丢；备份就是打包这个目录 |
-
-改完谁生效：改 `.env`（凭据、`PANEL_TOKEN`、`IMAGE_TAG`）要 `docker compose up -d`（环境变量在创建容器时注入，`restart` 不会重读）；改 `config.yaml`（站点、`app.schedule`）要 `docker compose restart`；改 `./data` 里的库不用管。
-
-> 别把 `docker compose config` 的输出贴给别人：它会把 `.env` 里的凭据明文打印出来。只想看解析后的镜像名，用 `docker compose config --images`。
-
-**升级**：
-
-```bash
-docker compose pull && docker compose up -d     # 只升级镜像，compose 文件不用动
-```
-
-- 固定版本 / 回滚：把 `image` 写成 `${IMAGE_TAG:-latest}`，在 `.env` 里写 `IMAGE_TAG=v1.0.0`，改完再执行上面那条。
-- compose 结构变了（例如以后新增挂载）：用上面的 `curl` 覆盖一次即可，个性化内容都在 `.env` / `config.yaml` / `data/` 里。
-- 直接 clone 仓库部署的人：`git pull` 即可——`.env` / `config.yaml` / `data/` 在 `.gitignore` 中，不会被覆盖。
-- 本项目的约定：compose 里新增的配置项一律带 `${VAR:-默认}` 默认值，所以旧文件不同步也能照常运行；真正必须同步的变更会在本节写明。
-
-**常见坑**：
-
-| 现象 | 原因与做法 |
+| 现象 | 处理方式 |
 | --- | --- |
-| `env file ... not found` | `.env` 必须存在（`touch .env` 也行）：它是把凭据注入容器环境的那一步 |
-| 启动报 `环境变量 SITE_XX_COOKIE 未定义` | 程序只用进程环境变量展开 `${...}`，**自己不会读 `.env`**，所以别删 `env_file`；挂载一个凭据文件并不会设置环境变量 |
-| 想用独立文件放凭据 | 用内置的 `<VAR>_FILE` 约定：`environment: - SITE_XX_COOKIE_FILE=/run/secrets/cookie` 并挂载该文件；此时 `.env` 里**不能**再有空的 `SITE_XX_COOKIE=`（空值也算已定义，`_FILE` 不会生效），该文件要对容器内 uid 10001 可读 |
-| 容器起来就退出 / 读不到配置 | `./config.yaml` 不存在时 Docker 会创建一个**同名目录**，务必先 `cp config.example.yaml config.yaml` |
-| `permission denied` 打不开数据库、反复重启 | `./data` 属主必须是 `10001:10001`（`sudo install -d -o 10001 -g 10001 ./data`） |
-| `mount path must be absolute` | 卷的**容器侧**路径必须绝对（`/app/config.yaml`）；`./env:./env` 这类写法会被 daemon 拒绝 |
-| `no matching manifest for linux/arm64` | 目前发布的镜像只有 `linux/amd64`；ARM 服务器需自行 `docker buildx build --platform linux/arm64 -t ghcr.io/oner8/newapi-checkin:latest --push .` |
-| 从宿主机 curl `POST /api/run` 返回 403 | `.env` 里 `PANEL_TOKEN` 留空时只接受 127.0.0.1，而容器看到的来源是网桥网关；填上令牌并带 `X-Admin-Token` |
+| 1Panel 报 `env file ... not found` 或 `env_file.0 must be a string` | 更新到新版 Compose 模板。凭据都填在 `config.yaml` 时，也可直接删除旧模板的 `env_file` 配置 |
+| 启动报环境变量未定义 | 将 `config.yaml` 中的引用改为实际值，或按[环境变量规则](#环境变量规则)把变量传给容器 |
+| 读不到 `config.yaml` 或数据库权限错误 | 确认配置文件与数据目录存在，并按快速开始设置权限 |
+| 从宿主机调用 `POST /api/run` 返回 403 | 容器通常看到的是网桥地址。填写 `server.admin_token`，并在请求中带上 `X-Admin-Token` |
+| `no matching manifest for linux/arm64` | 当前镜像为 `linux/amd64`。ARM 服务器可用 `docker buildx build --platform linux/arm64 -t ghcr.io/oner8/newapi-checkin:latest --load .` 本地构建 |
 
-跑第二份实例（另一组站点）：把整个目录复制一份（目录名不同即可，compose 的项目名/网络名按目录名生成，不会冲突），再改 `container_name` 与端口（如 `127.0.0.1:8081:8080`）。
+运行第二份实例时，将部署文件放入另一个目录，并为它使用不同的宿主机端口，例如 `127.0.0.1:8081:8080`。
 
 ## 开发
 
